@@ -32,10 +32,22 @@ io.on('connection', (socket) => {
             options = {};
         }
 
-        // Session ID in .env file is optional
-        if (process.env.SESSIONID) {
-            options.sessionId = process.env.SESSIONID;
-            console.info('Using SessionId');
+        // Session ID in .env file is recommended for reliable connections
+        if (process.env.SESSIONID && process.env.SESSIONID.trim()) {
+            options.sessionId = process.env.SESSIONID.trim();
+            console.info(`Using SessionId for authentication (length: ${options.sessionId.length})`);
+        } else {
+            console.warn('⚠️  No SESSIONID found in .env file. Connections may fail due to TikTok authentication requirements.');
+            console.warn('   To fix this: Add your TikTok sessionId to the .env file. See README for instructions.');
+        }
+
+        // Apply additional configuration from .env
+        if (process.env.REQUEST_POLLING_INTERVAL_MS) {
+            options.requestPollingIntervalMs = parseInt(process.env.REQUEST_POLLING_INTERVAL_MS);
+        }
+        
+        if (process.env.CONNECTION_TIMEOUT_MS) {
+            options.connectionTimeout = parseInt(process.env.CONNECTION_TIMEOUT_MS);
         }
 
         // Check if rate limit exceeded
@@ -44,18 +56,44 @@ io.on('connection', (socket) => {
             return;
         }
 
+        // Validate uniqueId before attempting connection
+        if (!uniqueId || typeof uniqueId !== 'string' || uniqueId.trim().length === 0) {
+            socket.emit('tiktokDisconnected', 'Invalid TikTok username provided. Please enter a valid username.');
+            return;
+        }
+
+        // Clean the uniqueId (remove @ symbol if present and whitespace)
+        const cleanUniqueId = uniqueId.replace('@', '').trim();
+        
         // Connect to the given username (uniqueId)
         try {
-            tiktokConnectionWrapper = new TikTokConnectionWrapper(uniqueId, options, true);
-            tiktokConnectionWrapper.connect();
+            tiktokConnectionWrapper = new TikTokConnectionWrapper(cleanUniqueId, options, true);
+            
+            // Add a small delay before connecting to prevent rapid connection attempts
+            setTimeout(() => {
+                if (tiktokConnectionWrapper && !tiktokConnectionWrapper.clientDisconnected) {
+                    tiktokConnectionWrapper.connect();
+                }
+            }, 100);
+            
         } catch (err) {
-            socket.emit('tiktokDisconnected', err.toString());
+            console.error(`Failed to create TikTok connection wrapper for ${cleanUniqueId}:`, err);
+            socket.emit('tiktokDisconnected', `Connection setup failed: ${err.message || err.toString()}`);
             return;
         }
 
         // Redirect wrapper control events once
         tiktokConnectionWrapper.once('connected', state => socket.emit('tiktokConnected', state));
         tiktokConnectionWrapper.once('disconnected', reason => socket.emit('tiktokDisconnected', reason));
+        
+        // Handle errors from the connection wrapper
+        tiktokConnectionWrapper.on('error', (errorData) => {
+            console.error(`TikTok Error for ${uniqueId}:`, errorData);
+            socket.emit('tiktokError', {
+                message: errorData.info || 'Connection error occurred',
+                details: errorData.exception || 'Unknown error'
+            });
+        });
 
         // Notify client when stream ends
         tiktokConnectionWrapper.connection.on('streamEnd', () => socket.emit('streamEnd'));
